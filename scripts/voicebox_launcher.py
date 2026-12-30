@@ -7,6 +7,7 @@ Start, stop and restart Voicebox without a console window.
     voicebox_launcher.py restart
     voicebox_launcher.py status    # shows the local and LAN addresses
     voicebox_launcher.py build     # rebuild the web UI now
+    voicebox_launcher.py gui       # launcher window (options, start/stop, tray-less minimize)
 
 How it works: the backend serves the built web UI from the same port when a
 ``frontend/`` folder exists (the Docker setup uses this), so one hidden
@@ -71,13 +72,68 @@ class LauncherError(Exception):
     pass
 
 
+# ── settings (shared by the window and the command line) ───────────────────
+
+SETTINGS_FILE = STATE_DIR / "settings.json"
+DEFAULT_SETTINGS = {
+    "lan": True,  # listen on all interfaces so other devices can connect
+    "open_browser": True,  # open the UI in the browser once the server is up
+    "auto_start": False,  # window only: start the server when the launcher opens
+    "force_cpu": False,  # VOICEBOX_FORCE_CPU=1
+    "keep_models_loaded": False,  # VOICEBOX_KEEP_MODELS_LOADED=1 (skip engine-switch unloading)
+    "models_dir": "",  # VOICEBOX_MODELS_DIR (blank = default)
+    "extra_env": "",  # "KEY=VALUE" pairs, one per line or separated by ;
+    "on_close": "ask",  # window only: ask | minimize | exit
+    "stop_on_exit": True,  # window only: stop the server when the launcher exits
+}
+
+
+def load_settings() -> dict:
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        settings.update({k: v for k, v in saved.items() if k in DEFAULT_SETTINGS})
+    except (OSError, ValueError):
+        pass
+    return settings
+
+
+def save_settings(settings: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def parse_extra_env(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in text.replace(";", "\n").splitlines():
+        key, sep, value = part.strip().partition("=")
+        key = key.strip()
+        if sep and key and key.replace("_", "").isalnum():
+            out[key] = value.strip()
+    return out
+
+
+def server_env(settings: dict) -> dict[str, str]:
+    env = dict(os.environ)
+    if settings.get("force_cpu"):
+        env["VOICEBOX_FORCE_CPU"] = "1"
+    if settings.get("keep_models_loaded"):
+        env["VOICEBOX_KEEP_MODELS_LOADED"] = "1"
+    if str(settings.get("models_dir", "")).strip():
+        env["VOICEBOX_MODELS_DIR"] = str(settings["models_dir"]).strip()
+    env.update(parse_extra_env(str(settings.get("extra_env", ""))))
+    return env
+
+
 # ── server state ────────────────────────────────────────────────────────────
 
 
-def lan_enabled(args) -> bool:
-    if getattr(args, "local_only", False):
+def lan_enabled(settings: dict, local_only: bool = False) -> bool:
+    if local_only:
         return False
-    return os.environ.get("VOICEBOX_LAN", "1").strip().lower() not in ("0", "false", "no", "off")
+    if os.environ.get("VOICEBOX_LAN", "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    return bool(settings.get("lan", True))
 
 
 def lan_ip() -> str | None:
@@ -223,10 +279,12 @@ def cmd_build(_args) -> None:
     notify("Web UI built.")
 
 
-def cmd_start(args) -> None:
+def start_server(settings: dict, local_only: bool = False, status=lambda msg: None) -> None:
+    """Make sure the server is running; return once it answers /health.
+
+    ``status`` receives short progress messages (the window shows them).
+    """
     if is_healthy():
-        if not args.no_browser:
-            webbrowser.open(HOST_URL)
         return
 
     python = venv_python()
@@ -236,10 +294,11 @@ def cmd_start(args) -> None:
     pid = read_pid()
     if not (pid and pid_alive(pid)):
         if ui_is_stale():
+            status("Building the web UI (first start, or after an update)...")
             build_ui()
 
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        host = "0.0.0.0" if lan_enabled(args) else "127.0.0.1"
+        host = "0.0.0.0" if lan_enabled(settings, local_only) else "127.0.0.1"
         cmd = [str(python), "-m", "uvicorn", "backend.main:app", "--host", host, "--port", str(PORT)]
         log = open(LOG_FILE, "ab")
         log.write(f"\n=== {time.ctime()} starting: {' '.join(cmd)}\n".encode())
@@ -251,8 +310,9 @@ def cmd_start(args) -> None:
             )
         else:
             kwargs["start_new_session"] = True
+        status("Starting the server...")
         proc = subprocess.Popen(
-            cmd, cwd=REPO, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kwargs
+            cmd, cwd=REPO, env=server_env(settings), stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kwargs
         )
         PID_FILE.write_text(str(proc.pid))
         pid = proc.pid
@@ -260,8 +320,6 @@ def cmd_start(args) -> None:
     deadline = time.time() + START_TIMEOUT_S
     while time.time() < deadline:
         if is_healthy():
-            if not args.no_browser:
-                webbrowser.open(HOST_URL)
             return
         if pid and not pid_alive(pid):
             raise LauncherError(f"Voicebox stopped right after starting. See {LOG_FILE}")
@@ -269,7 +327,8 @@ def cmd_start(args) -> None:
     raise LauncherError(f"Voicebox did not respond within {START_TIMEOUT_S}s. See {LOG_FILE}")
 
 
-def cmd_stop(args) -> None:
+def stop_server() -> bool:
+    """Shut the server down. Returns whether anything was running."""
     pid = read_pid()
     was_running = is_healthy() or bool(pid and pid_alive(pid))
 
@@ -296,6 +355,18 @@ def cmd_stop(args) -> None:
             "Voicebox is still running, and it wasn't started by this launcher. "
             "Close whatever started it (a terminal running `just dev`, for example)."
         )
+    return was_running
+
+
+def cmd_start(args) -> None:
+    settings = load_settings()
+    start_server(settings, local_only=args.local_only)
+    if settings["open_browser"] and not args.no_browser:
+        webbrowser.open(HOST_URL)
+
+
+def cmd_stop(args) -> None:
+    was_running = stop_server()
     if not args.quiet:
         notify("Voicebox stopped." if was_running else "Voicebox was not running.")
 
@@ -304,6 +375,18 @@ def cmd_restart(args) -> None:
     args.quiet = True
     cmd_stop(args)
     cmd_start(args)
+
+
+def cmd_gui(_args) -> None:
+    try:
+        from voicebox_launcher_gui import run  # same folder
+    except ImportError as exc:
+        raise LauncherError(
+            f"The launcher window needs Tkinter ({exc}). "
+            "Arch/CachyOS: sudo pacman -S tk. Debian/Ubuntu: sudo apt install python3-tk. "
+            "You can still use `start` and `stop`."
+        ) from exc
+    run()
 
 
 def cmd_status(_args) -> None:
@@ -323,7 +406,7 @@ def cmd_status(_args) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Start/stop Voicebox")
-    parser.add_argument("command", nargs="?", default="start", choices=["start", "stop", "restart", "status", "build"])
+    parser.add_argument("command", nargs="?", default="start", choices=["start", "stop", "restart", "status", "build", "gui"])
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser")
     parser.add_argument(
         "--local-only", action="store_true", help="listen on this machine only (default: LAN sharing on)"
@@ -337,6 +420,7 @@ def main() -> int:
         "restart": cmd_restart,
         "status": cmd_status,
         "build": cmd_build,
+        "gui": cmd_gui,
     }
     try:
         commands[args.command](args)

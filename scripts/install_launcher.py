@@ -10,6 +10,9 @@ Linux:   .desktop entries in the app drawer (right-click "Voicebox" for Stop
          and Restart), plus a separate "Stop Voicebox" entry and, if you have
          a ~/Desktop folder, icons there.
 
+"Voicebox" opens the launcher window (start/stop, launch options, log);
+"Stop Voicebox" shuts the server down without opening it.
+
 Usually run through `just install-launcher`, which uses the project's venv.
 """
 
@@ -26,9 +29,8 @@ IS_WINDOWS = os.name == "nt"
 
 # (display name, launcher command, where: "both" = desktop + menu, "menu" = menu only)
 ENTRIES = [
-    ("Voicebox", "start", "both"),
-    ("Stop Voicebox", "stop", "both"),
-    ("Restart Voicebox", "restart", "menu"),
+    ("Voicebox", "gui", "both"),  # the launcher window
+    ("Stop Voicebox", "stop", "both"),  # quick stop without opening the window
 ]
 
 
@@ -112,7 +114,7 @@ def linux_entries() -> dict[str, str]:
         "voicebox.desktop": (
             "[Desktop Entry]\nType=Application\nName=Voicebox\n"
             "Comment=Local AI voice studio\n"
-            f"Exec={_exec('start')}\n{icon_line}"
+            f"Exec={_exec('gui')}\n{icon_line}"
             "Terminal=false\nCategories=AudioVideo;Audio;\nStartupNotify=false\n"
             "Actions=Stop;Restart;\n\n"
             f"[Desktop Action Stop]\nName=Stop Voicebox\nExec={_exec('stop')}\n\n"
