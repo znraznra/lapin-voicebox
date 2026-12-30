@@ -440,7 +440,7 @@ just dev     # starts backend + desktop app
 
 Install [just](https://github.com/casey/just): `brew install just` or `cargo install just`. Run `just --list` to see all commands.
 
-**Start/stop without a terminal (Windows, Linux):** `just install-launcher` adds "Voicebox", "Stop Voicebox" and "Restart Voicebox" to the Start menu / app drawer (and the desktop). It runs the backend and serves the web UI from one hidden process on `http://127.0.0.1:17493`, building the UI on first start and again after sources change. Server log: `data/launcher/server.log`. Remove with `just uninstall-launcher`.
+**Start/stop without a terminal (Windows, Linux):** `just install-launcher` adds "Voicebox", "Stop Voicebox" and "Restart Voicebox" to the Start menu / app drawer (and the desktop). It runs the backend and serves the web UI from one hidden process on `http://127.0.0.1:17493`, building the UI on first start and again after sources change. LAN sharing is on by default: other devices on your network can open `http://<this-machine-ip>:17493` (the Start menu / app drawer "status" shows the address; the API has no login, so use trusted networks only). Allow port 17493 in your firewall (Windows, from an admin terminal: `netsh advfirewall firewall add rule name="Voicebox" dir=in action=allow protocol=TCP localport=17493 profile=private`). To listen on this machine only, set `VOICEBOX_LAN=0` or add `--local-only` to the shortcut. Server log: `data/launcher/server.log`. Remove with `just uninstall-launcher`.
 
 **Prerequisites:** [Bun](https://bun.sh), [Rust](https://rustup.rs), [Python 3.12](https://python.org), [Tauri Prerequisites](https://v2.tauri.app/start/prerequisites/), and [Xcode](https://developer.apple.com/xcode/) on macOS.
 

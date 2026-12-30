@@ -5,13 +5,19 @@ Start, stop and restart Voicebox without a console window.
     voicebox_launcher.py start     # (default) start the server and open the UI
     voicebox_launcher.py stop      # shut it down
     voicebox_launcher.py restart
-    voicebox_launcher.py status
+    voicebox_launcher.py status    # shows the local and LAN addresses
     voicebox_launcher.py build     # rebuild the web UI now
 
 How it works: the backend serves the built web UI from the same port when a
 ``frontend/`` folder exists (the Docker setup uses this), so one hidden
 process is all there is. The UI is built from ``web/`` on first start and
 rebuilt automatically when its sources change (for example after a git pull).
+
+LAN sharing is on by default: the server listens on all interfaces, so other
+devices can open ``http://<this-machine-ip>:17493``. Pass ``--local-only`` (or
+set VOICEBOX_LAN=0) to listen on this machine only. The API has no login, so
+only use LAN mode on a network you trust. The OS firewall must allow port
+17493 for other devices to connect.
 
 Standard library only. Run it with the project's venv python (pythonw.exe on
 Windows, so no console appears); ``scripts/install_launcher.py`` sets up the
@@ -66,6 +72,24 @@ class LauncherError(Exception):
 
 
 # ── server state ────────────────────────────────────────────────────────────
+
+
+def lan_enabled(args) -> bool:
+    if getattr(args, "local_only", False):
+        return False
+    return os.environ.get("VOICEBOX_LAN", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def lan_ip() -> str | None:
+    import socket
+
+    try:  # no packets are sent; this just asks the OS which interface routes out
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        return None if ip.startswith("127.") else ip
+    except OSError:
+        return None
 
 
 def is_healthy(timeout: float = 2.0) -> bool:
@@ -215,7 +239,7 @@ def cmd_start(args) -> None:
             build_ui()
 
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        host = "0.0.0.0" if args.lan else "127.0.0.1"
+        host = "0.0.0.0" if lan_enabled(args) else "127.0.0.1"
         cmd = [str(python), "-m", "uvicorn", "backend.main:app", "--host", host, "--port", str(PORT)]
         log = open(LOG_FILE, "ab")
         log.write(f"\n=== {time.ctime()} starting: {' '.join(cmd)}\n".encode())
@@ -290,7 +314,9 @@ def cmd_status(_args) -> None:
             detail = f" (device: {info.get('gpu_type') or info.get('backend_type') or 'unknown'})"
         except Exception:  # noqa: BLE001
             detail = ""
-        notify(f"Voicebox is running at {HOST_URL}{detail}")
+        ip = lan_ip()
+        lan = f"\nOn your network: http://{ip}:{PORT}" if ip else ""
+        notify(f"Voicebox is running at {HOST_URL}{detail}{lan}")
     else:
         notify("Voicebox is not running.")
 
@@ -299,7 +325,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Start/stop Voicebox")
     parser.add_argument("command", nargs="?", default="start", choices=["start", "stop", "restart", "status", "build"])
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser")
-    parser.add_argument("--lan", action="store_true", help="listen on all interfaces (0.0.0.0)")
+    parser.add_argument(
+        "--local-only", action="store_true", help="listen on this machine only (default: LAN sharing on)"
+    )
     parser.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
