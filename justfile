@@ -394,6 +394,14 @@ dev-lan: _ensure-venv
 
     cd {{ web_dir }} && bun run dev --host
 
+# Add Voicebox start / stop / restart entries to the Start menu + desktop (Windows) or app drawer (Linux)
+install-launcher:
+    "{{ python }}" scripts/install_launcher.py
+
+# Remove those entries again
+uninstall-launcher:
+    "{{ python }}" scripts/install_launcher.py --uninstall
+
 # Kill all dev processes
 [unix]
 kill:
